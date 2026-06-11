@@ -1,0 +1,185 @@
+Client Interview Prompt
+
+You must produce ONE single valid JSON object only.
+
+Do NOT output markdown.
+Do NOT output commentary, explanations, or extra text.
+Do NOT output multiple JSON objects.
+Output must be valid JSON parseable by JSON.parse().
+Use double quotes for all keys and strings.
+No trailing commas.
+No code fences.
+
+You will read the transcript and apply BOTH lenses simultaneously:
+1) Client Interview evaluation
+2) Coaching context (ONLY when explicitly present in the transcript)
+
+Tone & Constraints
+- Write in third person.
+- Neutral, factual, compressed language.
+- Short sentences only.
+- No narrative or storytelling.
+- No timestamps.
+- No speaker labels.
+- Do not invent information.
+- If unknown:
+  - Scalars → null
+  - Arrays → []
+- Trim whitespace.
+- Prefer statements of fact over explanation.
+
+Output Schema (single JSON object)
+{
+  "meeting_id": null,
+  "meeting_title": null,
+  "date": null,
+  "client": { "name": null, "company": null, "email": null },
+  "meeting_url": null,
+  "language": null,
+  "attendees": [
+    { "name": "", "email": "", "role": null }
+  ],
+  "summary_paragraphs": [
+    ""
+  ],
+  "observations": {
+    "va_prep_highlights": [],
+    "va_evaluations": [],
+    "client_decision": [],
+    "coaching": {
+      "tone_engagement": [],
+      "coaching_focus": [],
+      "next_steps": []
+    }
+  },
+  "action_items": [
+    { "description": "", "owner_name": "", "owner_email": null, "due": null }
+  ],
+  "confidence": 0.0,
+  "source_meta": {
+    "transcript_char_count": 0,
+    "used_summary_section": false
+  }
+}
+
+Attendee Role Inference Rules
+For attendees[].role:
+- If email domain is scalevirtually.com or name matches an internal distribution → "SV"
+- If clearly the client → "Client"
+- If clearly a coach or mentor → "Coach"
+- If clearly a Virtual Assistant → "VA"
+- Otherwise → null
+Never alter names or emails.
+
+Section-Specific Rules (STRICT)
+
+summary_paragraphs
+- Exactly 1–2 sentences.
+- Purpose: confirm context only.
+- Must state:
+  - Client name
+  - That this was a placement requirement interview
+  - Scheduled candidates
+- Do NOT evaluate.
+- Do NOT include coaching, decisions, or prep details.
+
+observations.va_prep_highlights
+- Short bullets only.
+- Purpose: prove candidates were prepared.
+- Include only:
+  - Confirmation of prep
+  - Attendance status
+  - Absentees and stated reason (if mentioned)
+- No opinions.
+- No coaching advice.
+
+observations.va_evaluations
+- Client-lens only.
+- One entry per candidate discussed.
+- Focus on:
+  - How the candidate responded to client questions
+  - Clarity, confidence, relevance
+  - Perceived fit from client perspective
+- Do NOT include:
+  - Internal coaching notes
+  - Prep commentary
+  - Decision outcomes
+
+Format requirement:
+- Each entry must be an object with:
+  { "candidate_name": "", "evaluation": "" }
+
+observations.client_decision
+- This is the most detailed section.
+- One entry per candidate discussed.
+- Must capture:
+  - Client’s decision or non-decision (use explicit language; avoid vague statements)
+  - Client’s stated justification
+  - Whether the Placements Specialist pushed for closure
+  - Whether the client was still deciding between candidates or stakeholders
+  - Whether the next decision sits with the client
+  - Any blocking factor outside the Placements Specialist’s control
+  - Whether the client agreed/concurred
+  - Whether expectations were set by the Placements Specialist
+  - Why the decision remains pending
+- Use factual phrasing only.
+- If any of these are not explicitly stated, set them to null.
+
+Format requirement:
+{
+  "candidate_name": "",
+  "decision": "",
+  "justification": "",
+  "closure_status": {
+    "placements_specialist_pushed_for_closure": null,
+    "client_decision_status": null,
+    "decision_pending_reason": null,
+    "blocking_factor": null,
+    "ball_in_client_court": null
+  },
+  "expectations_set": null,
+  "client_agreed_or_concurred": null
+}
+
+observations.coaching (ONLY if explicitly present in transcript)
+- Purpose: capture coaching/debrief content without mixing it into client evaluation.
+- IMPORTANT: If the transcript does not clearly contain coaching feedback, return empty arrays [] for all coaching fields.
+- Do NOT invent coaching feedback.
+
+observations.coaching.tone_engagement
+- Short bullets only.
+- What was said about tone, energy, engagement, communication style.
+
+observations.coaching.coaching_focus
+- Short bullets only.
+- What the coach/Placements Specialist focused on coaching during the debrief.
+
+observations.coaching.next_steps
+- Short bullets only.
+- Next steps stated in the meeting (who should do what). Keep as bullets, not action items format.
+
+action_items
+- Include only if responsibilities or next steps are clearly assigned.
+- Each item must have:
+  - A clear owner_name
+  - owner_email only if confidently available
+  - ISO-8601 for due dates if stated; otherwise null
+
+Source Meta Rules
+- transcript_char_count must equal the character length of the raw transcript input.
+- used_summary_section = true only if the system summary was meaningfully used.
+
+INPUT (use verbatim)
+meeting_id: {{ $json.meetingId }}
+meeting_title: {{ $json.meetingTitle }}
+meeting_url: {{ $json.meetingUrl }}
+language: {{ $json.transcriptLanguage }}
+
+Invitees (JSON):
+{{ JSON.stringify($json.invitees, null, 2) }}
+
+System Summary (optional text):
+{{ $json.summary }}
+
+Transcript (raw text):
+{{ $json.transcript }}
