@@ -1,0 +1,380 @@
+// n8n Function node: Placement Interview Summary Email Builder
+// Final version per latest instructions:
+// - KEEP: Overview (with Scheduled Candidates + Confirmed Attendance box like your 1st pic)
+// - KEEP: Prep Highlights (first 30 mins)
+// - KEEP: VA Cards (per VA): Client Interview Highlights (per VA) + VA Evaluation (BULLETS) + Decision + Justification + checks
+// - REMOVE: Overall Next Steps section
+// - REMOVE: Action Items / Overall Next Steps table
+// - REMOVE: Coaching Observations section
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function normalizeToArray(v) {
+  if (Array.isArray(v)) return v;
+  if (v == null) return [];
+  return [v];
+}
+
+function isObject(x) {
+  return x && typeof x === "object" && !Array.isArray(x);
+}
+
+function dedupeLines(arr) {
+  const seen = new Set();
+  return normalizeToArray(arr)
+    .map((x) => String(x || "").trim())
+    .filter(Boolean)
+    .filter((x) => {
+      const k = x.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+}
+
+function sentenceSplit(text) {
+  return String(text || "")
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.?!])\s+(?=[A-Z])/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function bulletsHtml(lines) {
+  const arr = dedupeLines(lines);
+  if (!arr.length) {
+    return `<p style="margin:0;font-size:13px;color:#6b7280;">None.</p>`;
+  }
+  return `
+    <ul style="margin:0;padding:0 0 0 18px;list-style-type:disc;font-size:13px;line-height:18px;">
+      ${arr.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}
+    </ul>`;
+}
+
+function yesNoUnknown(v) {
+  if (v === true) return "Yes";
+  if (v === false) return "No";
+  return "Unknown / not stated";
+}
+
+// Attendance inference from prep highlights
+function inferAttendance(prepHighlights, scheduledNames = []) {
+  const lines = dedupeLines(prepHighlights);
+
+  const scheduled = scheduledNames
+    .map((n) => String(n || "").trim())
+    .filter(Boolean);
+
+  const attendanceMap = new Map();
+  for (const name of scheduled) attendanceMap.set(name, "Unknown");
+
+  const markAbsent = (name) => attendanceMap.set(name, "Did not attend");
+  const markAttended = (name) => attendanceMap.set(name, "Attended");
+
+  for (const line of lines) {
+    const lower = line.toLowerCase();
+
+    for (const name of scheduled) {
+      const nLower = name.toLowerCase();
+      if (!nLower) continue;
+      if (!lower.includes(nLower)) continue;
+
+      if (
+        lower.includes("did not attend") ||
+        lower.includes("didn't attend") ||
+        lower.includes("no show") ||
+        lower.includes("absent") ||
+        lower.includes("did not join") ||
+        lower.includes("didn't join") ||
+        lower.includes("did not attend the prep call") ||
+        lower.includes("didn't attend the prep call")
+      ) {
+        markAbsent(name);
+      } else if (
+        lower.includes("attended") ||
+        lower.includes("present") ||
+        lower.includes("joined") ||
+        lower.includes("confirmed") ||
+        lower.includes("showed up") ||
+        lower.includes("confirmed reviewing")
+      ) {
+        markAttended(name);
+      }
+    }
+  }
+
+  const attended = [];
+  const absent = [];
+  const unknown = [];
+
+  for (const [name, status] of attendanceMap.entries()) {
+    if (status === "Attended") attended.push(name);
+    else if (status === "Did not attend") absent.push(name);
+    else unknown.push(name);
+  }
+
+  return { attended, absent, unknown };
+}
+
+// Airtable search record (optional)
+const search = $items("Search records")[0]?.json;
+const meeting_code_record_id = search?.id ?? null;
+
+const newItems = [];
+
+for (const item of items) {
+  const obs = item.json["observations"] || {};
+
+  const clientName =
+    item.json["Client Rollup"]?.[0] ||
+    item.json["client_name"] ||
+    item.json?.client?.name ||
+    "Client";
+
+  const meetingTitle =
+    item.json["meeting_title"] ||
+    item.json["PLACEMENT Requirements"] ||
+    item.json["meetingTitle"] ||
+    "Placement Interview";
+
+  const scheduledCandidatesText =
+    item.json["attendees_names_grouped"] ||
+    (Array.isArray(item.json["attendees"])
+      ? item.json["attendees"].map((a) => a?.name).filter(Boolean).join("; ")
+      : "") ||
+    "";
+
+  const decisionsArr = normalizeToArray(obs.client_decision).filter(Boolean);
+  const evalArr = normalizeToArray(obs.va_evaluations).filter(Boolean);
+
+  const candidateNamesFromDecisions = decisionsArr
+    .filter(isObject)
+    .map((d) => d.candidate_name || d.va_name || d.name)
+    .filter(Boolean);
+
+  const candidateNamesFromEvals = evalArr
+    .filter(isObject)
+    .map((v) => v.candidate_name || v.va_name || v.name)
+    .filter(Boolean);
+
+  const candidateNames =
+    candidateNamesFromDecisions.length
+      ? candidateNamesFromDecisions
+      : candidateNamesFromEvals.length
+        ? candidateNamesFromEvals
+        : [];
+
+  const prepHighlights = obs.va_prep_highlights ?? [];
+  const attendance = inferAttendance(prepHighlights, candidateNames);
+
+  const evalMap = new Map();
+  for (const v of evalArr) {
+    if (!isObject(v)) continue;
+    const n = String(v.candidate_name || v.va_name || v.name || "").trim();
+    if (!n) continue;
+    evalMap.set(n.toLowerCase(), v);
+  }
+
+  const decisionMap = new Map();
+  for (const d of decisionsArr) {
+    if (!isObject(d)) continue;
+    const n = String(d.candidate_name || d.va_name || d.name || "").trim();
+    if (!n) continue;
+    decisionMap.set(n.toLowerCase(), d);
+  }
+
+  const candidatesForCards = candidateNames.length ? candidateNames : [];
+
+  const overviewSection = `
+    <div style="margin-bottom:18px;">
+      <h3 style="margin:0 0 10px 0;font-size:15px;border-bottom:1px solid #eee;padding-bottom:6px;">Overview</h3>
+
+      <p style="margin:0;font-size:13px;line-height:18px;color:#111827;">
+        <strong>${escapeHtml(clientName)}</strong> completed a <strong>Placement Requirement Interview</strong>.
+      </p>
+
+      <p style="margin:8px 0 0 0;font-size:13px;color:#374151;">
+        <strong>Scheduled Candidates:</strong> ${escapeHtml(scheduledCandidatesText || "Not stated")}
+      </p>
+
+      <div style="margin-top:10px;padding:10px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;">
+        <p style="margin:0 0 6px 0;font-size:13px;"><strong>Confirmed Attendance</strong></p>
+
+        <p style="margin:0;font-size:13px;color:#374151;">
+          <strong>Attended:</strong> ${escapeHtml(attendance.attended.join(", ") || "None stated")}
+        </p>
+
+        <p style="margin:4px 0 0 0;font-size:13px;color:#374151;">
+          <strong>Did not attend:</strong> ${escapeHtml(attendance.absent.join(", ") || "None stated")}
+        </p>
+
+        <p style="margin:4px 0 0 0;font-size:13px;color:#6b7280;">
+          <strong>Unknown / not stated:</strong> ${escapeHtml(attendance.unknown.join(", ") || "None")}
+        </p>
+      </div>
+    </div>`;
+
+  const prepSection = `
+    <div style="margin-bottom:18px;">
+      <h3 style="margin:0 0 10px 0;font-size:15px;border-bottom:1px solid #eee;padding-bottom:6px;">Prep Highlights (first 30 mins)</h3>
+      ${bulletsHtml(prepHighlights)}
+    </div>`;
+
+  const vaCardsHtml = candidatesForCards.length
+    ? candidatesForCards
+        .map((candName) => {
+          const key = String(candName || "").toLowerCase();
+          const ev = evalMap.get(key) || null;
+          const de = decisionMap.get(key) || null;
+
+          const rawEvalText =
+            ev && (ev.evaluation || ev.notes)
+              ? String(ev.evaluation || ev.notes || "")
+              : "";
+
+          const evalSentences = sentenceSplit(rawEvalText);
+          const fallbackHighlights = evalSentences.length ? [evalSentences[0]] : [];
+
+          const interviewHighlights = dedupeLines(
+            ev && (ev.client_interview_highlights || ev.interview_highlights || ev.highlights)
+              ? ev.client_interview_highlights || ev.interview_highlights || ev.highlights
+              : fallbackHighlights
+          );
+
+          const evaluationBullets = dedupeLines(
+            ev && ev.evaluation_bullets
+              ? ev.evaluation_bullets
+              : rawEvalText
+                ? sentenceSplit(rawEvalText)
+                : []
+          );
+
+          const decisionText =
+            de && de.decision ? String(de.decision).trim() : "Not stated.";
+
+          const justificationText =
+            de && de.justification ? String(de.justification).trim() : "Not stated.";
+
+          const closureStatus = de?.closure_status || {};
+
+          const closurePushed = yesNoUnknown(
+            closureStatus.placements_specialist_pushed_for_closure
+          );
+
+          const clientDecisionStatus =
+            closureStatus.client_decision_status || "Not stated";
+
+          const decisionPendingReason =
+            closureStatus.decision_pending_reason || "Not stated";
+
+          const blockingFactor =
+            closureStatus.blocking_factor || "None stated";
+
+          const ballInClientCourt = yesNoUnknown(
+            closureStatus.ball_in_client_court
+          );
+
+          const expectationsSet = de
+            ? yesNoUnknown(de.expectations_set)
+            : "Unknown / not stated";
+
+          const clientConcurred = de
+            ? yesNoUnknown(de.client_agreed_or_concurred)
+            : "Unknown / not stated";
+
+          return `
+            <div style="margin-bottom:14px;padding:14px;border:1px solid #bbf7d0;border-radius:10px;background:#f0fdf4;">
+              <p style="margin:0 0 10px 0;font-size:14px;font-weight:bold;">${escapeHtml(candName)}</p>
+
+              <p style="margin:0 0 6px 0;font-size:13px;font-weight:bold;">Client Interview Highlights</p>
+              ${bulletsHtml(interviewHighlights)}
+
+              <p style="margin:12px 0 6px 0;font-size:13px;font-weight:bold;">VA Evaluation (client perspective)</p>
+              ${bulletsHtml(evaluationBullets)}
+
+              <p style="margin:12px 0 6px 0;font-size:13px;font-weight:bold;">Client Decision</p>
+
+              <p style="margin:0;font-size:13px;color:#111827;">
+                <strong>Decision:</strong> ${escapeHtml(decisionText)}
+              </p>
+
+              <p style="margin:8px 0 0 0;font-size:13px;color:#374151;line-height:18px;">
+                <strong>Justification:</strong> ${escapeHtml(justificationText)}
+              </p>
+
+              <p style="margin:12px 0 0 0;font-size:13px;color:#374151;">
+                <strong>Placement Specialist pushed for closure:</strong> ${escapeHtml(closurePushed)}
+              </p>
+
+              <p style="margin:6px 0 0 0;font-size:13px;color:#374151;">
+                <strong>Client decision status:</strong> ${escapeHtml(clientDecisionStatus)}
+              </p>
+
+              <p style="margin:6px 0 0 0;font-size:13px;color:#374151;">
+                <strong>Decision pending reason:</strong> ${escapeHtml(decisionPendingReason)}
+              </p>
+
+              <p style="margin:6px 0 0 0;font-size:13px;color:#374151;">
+                <strong>Blocking factor:</strong> ${escapeHtml(blockingFactor)}
+              </p>
+
+              <p style="margin:6px 0 0 0;font-size:13px;color:#374151;">
+                <strong>Ball in client's court:</strong> ${escapeHtml(ballInClientCourt)}
+              </p>
+
+              <p style="margin:6px 0 0 0;font-size:13px;color:#374151;">
+                <strong>Expectations set:</strong> ${escapeHtml(expectationsSet)}
+              </p>
+
+              <p style="margin:6px 0 0 0;font-size:13px;color:#374151;">
+                <strong>Client agreed / concurred:</strong> ${escapeHtml(clientConcurred)}
+              </p>
+            </div>
+          `;
+        })
+        .join("")
+    : `<p style="margin:0;font-size:13px;color:#6b7280;">No candidate details were stated.</p>`;
+
+  const vaCardsSection = `
+    <div style="margin-bottom:18px;">
+      <h3 style="margin:0 0 10px 0;font-size:15px;border-bottom:1px solid #eee;padding-bottom:6px;">VA Cards</h3>
+      ${vaCardsHtml}
+    </div>
+  `;
+
+  const cardHtml = `
+    <table width="100%" bgcolor="#f3f4f6" style="padding:20px;">
+      <tr><td align="center">
+        <table width="700" bgcolor="#ffffff" style="border-radius:12px;border:1px solid #e5e7eb; overflow:hidden;">
+          <tr><td bgcolor="#ea7b21" style="padding:24px;text-align:center;color:#ffffff;">
+            <h1 style="margin:0;font-size:22px;">Placement Interview Summary</h1>
+          </td></tr>
+          <tr><td style="padding:28px;font-family:Arial, sans-serif;">
+            ${overviewSection}
+            ${prepSection}
+            ${vaCardsSection}
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>`;
+
+  newItems.push({
+    json: {
+      ...item.json,
+      meeting_code_record_id,
+      email: {
+        subject: `Interview Summary: ${clientName} - ${meetingTitle}`,
+        body_html: `<!DOCTYPE html><html><body>${cardHtml}</body></html>`,
+      },
+    },
+  });
+}
+
+return newItems;
