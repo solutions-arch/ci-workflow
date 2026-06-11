@@ -1,0 +1,264 @@
+// === 1) Fetch the AI Agent raw output ===
+const raw = $json.output;
+
+// === 2) Validate raw data ===
+if (!raw) {
+  return [{ json: { error: "No output field found", raw: $json } }];
+}
+
+// === 3) Helpers ===
+const stripCodeFences = (s) =>
+  String(s)
+    .replace(/^\s*```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/i, "");
+
+function safeParse(str) {
+  const tries = [
+    () => JSON.parse(str),
+    () => JSON.parse(stripCodeFences(str)),
+    () => JSON.parse(JSON.parse(str)),
+    () => {
+      const first = str.indexOf("{");
+      const last = str.lastIndexOf("}");
+      if (first !== -1 && last !== -1 && last > first) {
+        return JSON.parse(str.slice(first, last + 1));
+      }
+      throw new Error("no-object-slice");
+    },
+  ];
+
+  for (const t of tries) {
+    try {
+      return t();
+    } catch {}
+  }
+
+  return null;
+}
+
+function yesNoUnknown(v) {
+  if (v === true) return "Yes";
+  if (v === false) return "No";
+  return "Unknown / not stated";
+}
+
+// === 4) Clean newlines and escape sequences ===
+const cleaned = String(raw).replace(/\\n/g, "\n").replace(/\\r/g, "").trim();
+
+// === 5) Safely parse the AI JSON ===
+let parsed = safeParse(cleaned);
+
+if (!parsed) {
+  return [{ json: { error: "Failed to parse output JSON", raw } }];
+}
+
+if (Array.isArray(parsed)) {
+  parsed = parsed[0] || {};
+}
+
+// === 6) Build attendee list (deduped) ===
+const attendeesArr = Array.isArray(parsed.attendees) ? parsed.attendees : [];
+const seen = new Set();
+
+const attendeesUnique = attendeesArr
+  .map((a) => ({
+    name: (a?.name || "").trim(),
+    email: (a?.email || "").trim(),
+    role: a?.role ?? null,
+  }))
+  .filter((a) => a.name || a.email)
+  .filter((a) => {
+    const key = (a.email || a.name).toLowerCase();
+
+    if (seen.has(key)) return false;
+
+    seen.add(key);
+    return true;
+  });
+
+const attendees_names_grouped = attendeesUnique
+  .map((a) => a.name)
+  .filter(Boolean)
+  .join("; ");
+
+const attendees_emails_grouped = attendeesUnique
+  .map((a) => a.email)
+  .filter(Boolean)
+  .join("; ");
+
+// === 7) Split long paragraphs into individual sentences ===
+const sentenceSplit = (text) =>
+  String(text || "")
+    .split(/(?<=[.?!])\s+(?=[A-Z])/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+const summary_sentences = (
+  Array.isArray(parsed.summary_paragraphs) ? parsed.summary_paragraphs : []
+).flatMap((p) => sentenceSplit(p));
+
+const summary_paragraph = summary_sentences.join(" ").trim() || "None";
+
+const summary_paragraphs_grouped =
+  summary_sentences.map((s) => `• ${s}`).join("<br>") || "• None";
+
+// === 8) Group action items ===
+const actionItems = Array.isArray(parsed.action_items) ? parsed.action_items : [];
+
+const action_items_grouped =
+  actionItems
+    .map((ai) => {
+      const desc = (ai?.description || "").trim();
+      const owner = (ai?.owner_name || ai?.owner_email || "Unassigned").trim();
+
+      if (!desc) return null;
+
+      return `• ${desc} (${owner})`;
+    })
+    .filter(Boolean)
+    .join("<br>") || "• None";
+
+// === 9) Observations - support BOTH schemas ===
+// OLD schema:
+//   observations.interview / observations.coaching
+// NEW schema:
+//   observations.va_prep_highlights / observations.va_evaluations / observations.client_decision
+const rawObs = parsed.observations || {};
+
+// helper: bullets html from array OR from string
+const toBulletsHtml = (v) => {
+  const arr = Array.isArray(v) ? v : v ? [v] : [];
+
+  const out = arr
+    .map((x) => String(x || "").trim())
+    .filter(Boolean)
+    .map((x) => `• ${x}`)
+    .join("<br>");
+
+  return out || "• None";
+};
+
+// --- NEW schema fields preferred ---
+const va_prep_highlights_grouped = toBulletsHtml(rawObs.va_prep_highlights);
+
+const va_evaluations_grouped = Array.isArray(rawObs.va_evaluations)
+  ? rawObs.va_evaluations
+      .map((v) => {
+        const name = v?.candidate_name || v?.va_name || v?.name || "Unknown Candidate";
+        const evaluation = v?.evaluation || v?.notes || "No evaluation stated";
+        return `• ${name}: ${evaluation}`;
+      })
+      .join("<br>") || "• None"
+  : toBulletsHtml(rawObs.va_evaluations);
+
+const client_decision_grouped = Array.isArray(rawObs.client_decision)
+  ? rawObs.client_decision
+      .map((d) => {
+        const name = d?.candidate_name || d?.va_name || d?.name || "Unknown Candidate";
+        const decision = d?.decision || "No decision stated";
+        return `• ${name}: ${decision}`;
+      })
+      .join("<br>") || "• None"
+  : toBulletsHtml(rawObs.client_decision);
+
+const closure_status_grouped = Array.isArray(rawObs.client_decision)
+  ? rawObs.client_decision
+      .map((d) => {
+        const name = d?.candidate_name || d?.va_name || d?.name || "Unknown Candidate";
+        const cs = d?.closure_status || {};
+
+        return [
+          `• ${name}`,
+          `  - Placement Specialist pushed for closure: ${yesNoUnknown(cs.placements_specialist_pushed_for_closure)}`,
+          `  - Client Status: ${cs.client_decision_status || "Not stated"}`,
+          `  - Pending Reason: ${cs.decision_pending_reason || "Not stated"}`,
+          `  - Blocking Factor: ${cs.blocking_factor || "None stated"}`,
+          `  - Ball in Client Court: ${yesNoUnknown(cs.ball_in_client_court)}`,
+        ].join("<br>");
+      })
+      .join("<br><br>") || "• None"
+  : "• None";
+
+// --- OLD schema fields fallback / backward compatibility ---
+const obsCoaching = rawObs.coaching || rawObs;
+const obsInterview = rawObs.interview || {};
+
+const coaching_focus_grouped = toBulletsHtml(obsCoaching.coaching_focus);
+const va_strengths_grouped = toBulletsHtml(obsCoaching.va_strengths);
+const tone_engagement_grouped = toBulletsHtml(obsCoaching.tone_engagement);
+const areas_for_improvement_grouped = toBulletsHtml(obsCoaching.areas_for_improvement);
+const next_steps_grouped = toBulletsHtml(obsCoaching.next_steps);
+
+const client_needs_grouped = toBulletsHtml(obsInterview.client_needs);
+const interview_va_strengths_grouped = toBulletsHtml(obsInterview.va_strengths);
+const interview_areas_for_improvement_grouped = toBulletsHtml(
+  obsInterview.areas_for_improvement
+);
+const interview_tone_engagement_grouped = toBulletsHtml(obsInterview.tone_engagement);
+const decisions_grouped = toBulletsHtml(obsInterview.decisions);
+
+// === 10) Client fields - support BOTH schemas + deterministic fallback ===
+// NEW prompt schema uses client_name/client_company/client_email
+// OLD prompt schema uses client: { name, company, email }
+const title = parsed.meeting_title || $json.meeting_title || $json.meetingTitle || "";
+
+const m = title.match(/VA Prep:\s*(.+)$/i);
+const company_from_title = m ? m[1].trim() : null;
+
+const client_name = parsed.client_name ?? parsed.client?.name ?? null;
+
+const client_company =
+  parsed.client_company ?? parsed.client?.company ?? company_from_title ?? null;
+
+const client_email = parsed.client_email ?? parsed.client?.email ?? null;
+
+// === 11) Final output ===
+return [
+  {
+    json: {
+      meeting_id: parsed.meeting_id ?? null,
+      meeting_title: parsed.meeting_title ?? null,
+      date: parsed.date ?? null,
+
+      client_name,
+      client_company,
+      client_email,
+
+      meeting_url: parsed.meeting_url ?? null,
+      language: parsed.language ?? null,
+
+      attendees: attendeesUnique,
+      attendees_names_grouped,
+      attendees_emails_grouped,
+
+      summary_paragraphs: summary_sentences,
+      summary_paragraph,
+      summary_paragraphs_grouped,
+
+      observations: rawObs,
+
+      va_prep_highlights_grouped,
+      va_evaluations_grouped,
+      client_decision_grouped,
+      closure_status_grouped,
+
+      coaching_focus_grouped,
+      va_strengths_grouped,
+      tone_engagement_grouped,
+      areas_for_improvement_grouped,
+      next_steps_grouped,
+
+      client_needs_grouped,
+      interview_va_strengths_grouped,
+      interview_areas_for_improvement_grouped,
+      interview_tone_engagement_grouped,
+      decisions_grouped,
+
+      action_items: actionItems,
+      action_items_grouped,
+
+      confidence: parsed.confidence ?? null,
+      source_meta: parsed.source_meta || {},
+    },
+  },
+];
